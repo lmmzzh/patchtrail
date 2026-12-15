@@ -1,4 +1,5 @@
-export function enrichRisk(baseRisk) {
+export function enrichRisk(baseRisk, language = 'zh') {
+  if (language === 'en') return inEnglish(baseRisk);
   const explanation = explanationFor(baseRisk);
   return {
     ...baseRisk,
@@ -10,6 +11,12 @@ export function enrichRisk(baseRisk) {
 }
 
 function explanationFor(risk) {
+  if (risk.type === "out_of_scope") return {
+    why: "路径不在本轮声明范围内，或被明确禁止。",
+    acceptableWhen: "确认归属和授权后才能接受。",
+    actionIfUnexpected: "保留现场，核对本轮增量，不自动恢复历史文件。",
+    verification: "按原始范围再次检查。"
+  };
   if (risk.type === "risk_file") return riskFileExplanation(risk.file);
   if (risk.type === "protected_path") return protectedPathExplanation(risk.file);
   if (risk.type === "temporary_code") return temporaryCodeExplanation();
@@ -25,7 +32,8 @@ function explanationFor(risk) {
 }
 
 function riskFileExplanation(file) {
-  if (file === "Podfile" || file === "Podfile.lock") {
+  const name = file.split("/").at(-1);
+  if (name === "Podfile" || name === "Podfile.lock") {
     return {
       why: "这个文件会影响 iOS 依赖安装和编译结果。",
       acceptableWhen: "如果本轮目标就是调整 iOS 依赖，可以接受。",
@@ -34,7 +42,7 @@ function riskFileExplanation(file) {
     };
   }
 
-  if (file === "pubspec.yaml" || file === "pubspec.lock") {
+  if (name === "pubspec.yaml" || name === "pubspec.lock") {
     return {
       why: "这个文件会影响 Flutter 依赖版本和平台插件。",
       acceptableWhen: "如果本轮目标就是调整 Flutter 依赖，可以接受。",
@@ -89,7 +97,7 @@ function riskFileExplanation(file) {
 
 function protectedPathExplanation(file) {
   return {
-    why: `${file || "这个路径"} 通常属于登录、支付、订阅、扫脸或平台目录这类核心功能区域。`,
+    why: `${file || "这个路径"} 通常属于登录、支付、订阅、扫描、生物识别或平台目录这类核心功能区域。`,
     acceptableWhen: "如果本轮目标明确要求修改这个功能，可以接受。",
     actionIfUnexpected: "如果它不属于本轮目标，先确认是否越界修改，必要时拆分提交或回退。",
     verification: "重点验证这个功能入口、主要流程和结果页是否仍然正常。"
@@ -123,3 +131,19 @@ function changeSizeExplanation() {
   };
 }
 
+
+function inEnglish(risk) {
+  const explanations = {
+    out_of_scope: ["A path is excluded or falls outside the allowed files.", "Confirm ownership and authorization before accepting."],
+    protected_path: ["A protected flow changed.", "Review behavior, entry conditions and fallback paths."],
+    risk_file: ["A sensitive project file changed.", "Inspect dependencies, permissions and target settings."],
+    temporary_code: ["A new line matches a configured pattern.", "Check production behavior without temporary overrides."],
+    change_size: ["This change exceeds configured limits.", "Review the scope and split unrelated changes."],
+    file_growth: ["A file exceeds a configured limit.", "Check ownership, growth and test coverage."]
+  };
+  const [why, verification] = explanations[risk.type];
+  return { ...risk, explanation: why, verification,
+    acceptable_when: risk.type === "out_of_scope" ? "The owner explicitly authorizes the additional change." :
+      "The change is intentional and covered by evidence.",
+    action_if_unexpected: "Verify ownership and isolate unrelated changes before accepting." };
+}

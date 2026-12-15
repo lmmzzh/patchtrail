@@ -1,10 +1,11 @@
 import fs from "node:fs";
 import path from "node:path";
 import { BASELINES_DIR, guardPath, REPORTS_DIR, RULES_FILE } from "./paths.js";
-import { ensureDir, exists } from "./fs-utils.js";
+import { digest, ensureDir, exists, writeText } from "./fs-utils.js";
+import { indexedPolicy } from "./git.js";
 import { defaultRules, detectProject, renderRulesYaml } from "./project.js";
 
-export function runInit(root) {
+export function runInit(root, lang) {
   const project = detectProject(root);
   const rules = defaultRules(project);
   const dir = guardPath(root);
@@ -16,13 +17,17 @@ export function runInit(root) {
 
   const localGitIgnore = guardPath(root, ".gitignore");
   if (!exists(localGitIgnore)) {
-    fs.writeFileSync(localGitIgnore, "baselines/\nreports/\nhandoffs/\ntasks/\nlatest-check.json\nlatest-handoff.md\n", "utf8");
+    writeText(localGitIgnore, "baselines/\nreports/\nhandoffs/\ntasks/\nlatest-check.json\nlatest-handoff.md\n*.tmp\n");
   }
 
   if (!exists(rulesPath)) {
-    fs.writeFileSync(rulesPath, renderRulesYaml(rules), "utf8");
+    writeText(rulesPath, renderRulesYaml(rules));
   }
 
+  if (lang === "en") {
+    console.log("PatchTrail ready (" + project.type + "). Run zmg start or zmg task start --goal <description>.");
+    return;
+  }
   console.log("PatchTrail 已接入当前项目。");
   console.log("");
   console.log(`项目类型：${project.type}`);
@@ -34,105 +39,83 @@ export function runInit(root) {
   console.log("生成交接文档运行：zmg handoff");
 }
 
-export function loadRules(root) {
-  const rulesPath = guardPath(root, RULES_FILE);
-  if (!exists(rulesPath)) {
-    throw new Error("还没有接入当前项目，请先在项目根目录运行：zmg init");
-  }
-
-  const parsed = parseSimpleYaml(fs.readFileSync(rulesPath, "utf8"));
+export function loadRules(root, mode = "task") {
+  const indexed = mode === "staged" ? indexedPolicy(root, ".patchtrail/" + RULES_FILE) : null;
+  if (!indexed && !exists(guardPath(root, RULES_FILE))) throw new Error("Run zmg init first.");
+  const data = indexed ?? fs.readFileSync(guardPath(root, RULES_FILE));
+  const parsed = parseSimpleYaml(new TextDecoder("utf-8", { fatal: true }).decode(data));
   const project = {
     name: parsed.project?.name || path.basename(root),
     type: parsed.project?.type || "unknown"
   };
-
+  const defaults = defaultRules(project);
+  const numbers = section => Object.fromEntries(Object.entries(defaults[section]).map(([key, fallback]) => {
+    const value = parsed[section]?.[key] ?? fallback;
+    if (!Number.isSafeInteger(value) || value < 0) throw new Error("Invalid limit for " + key);
+    return [key, value];
+  }));
   return {
-    project,
-    protected_paths: parsed.protected_paths ?? [],
-    risk_files: parsed.risk_files ?? [],
-    change_limits: {
-      max_changed_files: numberValue(parsed.change_limits?.max_changed_files, 20),
-      max_added_lines: numberValue(parsed.change_limits?.max_added_lines, 800),
-      max_deleted_lines: numberValue(parsed.change_limits?.max_deleted_lines, 800),
-      max_single_file_added_lines: numberValue(parsed.change_limits?.max_single_file_added_lines, 250)
-    },
-    function_limits: {
-      max_file_lines: numberValue(parsed.function_limits?.max_file_lines, 1200),
-      max_function_lines: numberValue(parsed.function_limits?.max_function_lines, 120)
-    },
-    temporary_code_patterns: parsed.temporary_code_patterns ?? [],
-    verification: {
-      required_manual_checks: parsed.verification?.required_manual_checks ?? []
-    }
+    hash: digest(data), source: indexed ? "index" : "local",
+    project, protected_paths: parsed.protected_paths ?? defaults.protected_paths,
+    risk_files: parsed.risk_files ?? defaults.risk_files,
+    change_limits: numbers("change_limits"),
+    function_limits: numbers("function_limits"),
+    temporary_code_patterns: parsed.temporary_code_patterns ?? defaults.temporary_code_patterns,
+    verification: { required_manual_checks: parsed.verification?.required_manual_checks ??
+      defaults.verification.required_manual_checks }
   };
 }
 
-function numberValue(value, fallback) {
-  const number = Number(value);
-  return Number.isFinite(number) ? number : fallback;
-}
-
+// Only the subset emitted by renderRulesYaml is supported. Reject an unrecognized
+// shape instead of checking the project with a silently empty list of risks.
 function parseSimpleYaml(content) {
-  const result = {};
-  let current = null;
-  let nested = null;
-
-  for (const rawLine of content.split(/\r?\n/)) {
-    if (!rawLine.trim() || rawLine.trimStart().startsWith("#")) continue;
-
-    const indent = rawLine.match(/^ */)?.[0].length ?? 0;
-    const line = rawLine.trim();
-
-    if (indent === 0) {
-      nested = null;
-      const section = line.match(/^([A-Za-z0-9_]+):\s*$/);
-      const pair = line.match(/^([A-Za-z0-9_]+):\s*(.+)$/);
-
-      if (section) {
-        current = section[1];
-        result[current] ??= [];
-      } else if (pair) {
-        result[pair[1]] = scalar(pair[2]);
+  const result = Object.create(null);
+  const sections = {
+    project: ["name", "type"],
+    protected_paths: null, risk_files: null, temporary_code_patterns: null,
+    change_limits: ["max_changed_files", "max_added_lines", "max_deleted_lines", "max_single_file_added_lines"],
+    function_limits: ["max_file_lines", "max_function_lines"],
+    verification: ["required_manual_checks"]
+  };
+  let current;
+  let list;
+  for (const [i, raw] of content.split(/\r?\n/).entries()) {
+    const line = raw.trim();
+    if (!line || line.startsWith("#")) continue;
+    const invalid = () => { throw new Error("Invalid .patchtrail/rules.yml at line " + (i + 1)); };
+    const indent = raw.length - raw.trimStart().length;
+    if (raw.startsWith("\t")) invalid();
+    if (!indent) {
+      const key = /^(\w+):(?:\s*\[\])?$/.exec(line)?.[1];
+      if (!key || !Object.hasOwn(sections, key) || Object.hasOwn(result, key)) invalid();
+      current = key;
+      list = sections[key] === null ? [] : null;
+      if (!list && line.endsWith("[]")) invalid();
+      result[key] = list ?? Object.create(null);
+    } else if (list && indent === (current === "verification" ? 4 : 2) && line.startsWith("- ")) {
+      const value = scalar(line.slice(2));
+      if (typeof value !== "string" || !value.trim()) invalid();
+      list.push(value);
+    } else if (indent === 2 && sections[current]) {
+      const item = /^(\w+):\s*(.*)$/.exec(line);
+      if (!item || !sections[current].includes(item[1]) || Object.hasOwn(result[current], item[1])) invalid();
+      if (current === "verification") {
+        if (item[2] && item[2] !== "[]") invalid();
+        list = result[current][item[1]] = [];
+      } else {
+        if (!item[2]) invalid();
+        result[current][item[1]] = scalar(item[2]);
       }
-      continue;
-    }
-
-    if (!current) continue;
-
-    if (indent === 2) {
-      if (line.startsWith("- ")) {
-        if (!Array.isArray(result[current])) result[current] = [];
-        result[current].push(scalar(line.slice(2)));
-        continue;
-      }
-
-      const section = line.match(/^([A-Za-z0-9_]+):\s*$/);
-      const pair = line.match(/^([A-Za-z0-9_]+):\s*(.+)$/);
-
-      if (section) {
-        if (Array.isArray(result[current])) result[current] = {};
-        nested = section[1];
-        result[current][nested] = [];
-      } else if (pair) {
-        if (Array.isArray(result[current])) result[current] = {};
-        result[current][pair[1]] = scalar(pair[2]);
-      }
-      continue;
-    }
-
-    if (indent === 4 && nested && line.startsWith("- ")) {
-      result[current][nested].push(scalar(line.slice(2)));
-    }
+    } else invalid();
   }
-
+  if (!Object.keys(result).length) throw new Error("Empty .patchtrail/rules.yml");
   return result;
 }
 
 function scalar(value) {
   const trimmed = value.trim();
-  if (/^["'].*["']$/.test(trimmed)) return trimmed.slice(1, -1);
-  if (trimmed === "true") return true;
-  if (trimmed === "false") return false;
+  if (trimmed.startsWith('"')) return JSON.parse(trimmed);
+  if (trimmed.startsWith("'") && trimmed.endsWith("'")) return trimmed.slice(1, -1).replaceAll("''", "'");
   if (/^-?\d+(\.\d+)?$/.test(trimmed)) return Number(trimmed);
   return trimmed;
 }

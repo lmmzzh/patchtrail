@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
-set -e
-
+set -euo pipefail
 if ! command -v zmg >/dev/null 2>&1; then
-  echo "zmg is not installed. Run: npm install -g patchtrail"
-  exit 1
+  echo "Install PatchTrail 0.6.0 or later with the zmg command on PATH." >&2
+  exit 2
 fi
-
-zmg check --strict
+case "$(zmg --version)" in
+  0.[0-5].*|"") echo "This hook needs PatchTrail 0.6.0 or later." >&2; exit 2 ;;
+esac
+exec zmg check --mode staged --strict

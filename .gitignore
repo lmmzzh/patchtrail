@@ -1,4 +1,12 @@
 node_modules/
 .DS_Store
 npm-debug.log*
+*.tgz
 .zzh-mobile-ai-guard/
+.patchtrail/baselines/
+.patchtrail/reports/
+.patchtrail/handoffs/
+.patchtrail/tasks/
+.patchtrail/latest-check.json
+.patchtrail/latest-handoff.md
+.patchtrail/*.tmp

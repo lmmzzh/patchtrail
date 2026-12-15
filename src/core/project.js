@@ -38,8 +38,9 @@ function scanProjectFlags(dir, depth) {
   }
 
   for (const entry of entries) {
-    if (entry.name === "pubspec.yaml") flags.flutter = true;
-    if (entry.name.endsWith(".xcodeproj") || entry.name.endsWith(".xcworkspace")) flags.ios = true;
+    if (entry.name === "pubspec.yaml" || entry.name === "pubspec.lock") flags.flutter = true;
+    if (entry.name.endsWith(".xcodeproj") || entry.name.endsWith(".xcworkspace") ||
+        entry.name === "Podfile" || entry.name === "Info.plist" || entry.name.endsWith(".swift")) flags.ios = true;
 
     if (flags.ios && flags.flutter) return flags;
   }

@@ -1,78 +1,72 @@
-import fs from "node:fs";
 import { guardPath, LATEST_CHECK } from "./paths.js";
 import { exists, readJson } from "./fs-utils.js";
 
-export function renderMarkdownReport(result) {
-  const lines = [];
-  lines.push("# ZZH Mobile AI Guard 检查报告");
-  lines.push("");
-  lines.push("## 1. 结论");
-  lines.push("");
-  lines.push(result.summary);
-  lines.push("");
-  lines.push("> 说明：本工具只检查改动范围和结构风险，不证明业务功能正确。");
-  lines.push("");
-  lines.push("## 2. 改动范围");
-  lines.push("");
-  lines.push(`- 改动文件：${result.stats.changed_files} 个`);
-  lines.push(`- 新增行数：${result.stats.added_lines} 行`);
-  lines.push(`- 删除行数：${result.stats.deleted_lines} 行`);
-  lines.push("");
-  lines.push("## 3. 风险项");
-  lines.push("");
+// Best effort for commonly pasted values. Reports still need review before sharing.
+const clean = value => String(value)
+  .replace(/(?:\/(?:Users|home)\/|[A-Za-z]:[\\/]Users[\\/])[^\s]+/gi, "[local-path]")
+  .replace(/\b(?:gh[pousr]_|github_pat_|sk-)[A-Za-z0-9_-]{16,}\b/g, "[redacted]")
+  .replace(/\b(token|password|secret|api[_-]?key|bearer)(?:\s*[:=]\s*|\s+)\S+/gi, "$1 [redacted]")
+  .replace(/[\u0000-\u001f]/g, ch => JSON.stringify(ch).slice(1, -1))
+  .replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;")
+  .replace(/([\\`*_[\]()!|])/g, "\\$1");
 
-  if (result.risks.length === 0) {
-    lines.push("未发现明显风险。");
-  } else {
-    for (const item of result.risks) {
-      lines.push(`- [${item.severity}] ${item.file || "全局"}：${item.message}`);
-      appendRiskDetails(lines, item);
-    }
+export function renderMarkdownReport(r, handoff = false) {
+  const say = (en, zh) => r.lang === "en" ? en : zh;
+  const lines = ["# PatchTrail · " + (handoff ? say("Handoff", "任务交接") : say("Change review", "变更检查")),
+    "", clean(r.summary), "", "> " + say("Build, runtime and business behavior remain unverified.",
+      "本报告仅检查文件变化。编译、运行和业务结果均未验证。"), ""];
+  const field = (label, value) => lines.push("- " + label + " · " + clean(value ?? "—"));
+  const title = (en, zh) => lines.push("", "## " + say(en, zh), "");
+  const list = items => lines.push(...(items?.length ? items.map(x => "- " + clean(x)) : ["—"]));
+  if (r.task) {
+    field(say("Goal", "目标"), r.task.goal);
+    field(say("Task", "任务"), r.task.id);
+    field(say("Allowed", "允许路径"), r.task.allow.join(", ") || "—");
+    field(say("Excluded", "禁止路径"), r.task.deny.join(", ") || "—");
   }
-
-  lines.push("");
-  lines.push("## 4. 建议人工验证");
-  lines.push("");
-  for (const item of result.manual_verification) {
-    lines.push(`- ${item}`);
+  field(say("Mode", "模式"), r.mode);
+  field(say("Version", "版本"), r.version);
+  field(say("Rules", "规则"), r.rules_source + " · " + r.rules_hash.slice(0, 12));
+  field(say("Baseline", "基线"), r.baseline_id);
+  if (r.git.isGit && !r.git.commit) {
+    field("Git", say("No initial commit. Git views use an empty tree.", "尚无首次提交，Git 视图使用空树对照。"));
   }
-  lines.push("");
-  lines.push("## 5. 建议下一步");
-  lines.push("");
-
-  if (result.risks.some((item) => item.severity === "high")) {
-    lines.push("先确认 high 风险是否属于本轮目标。如果不是，回退或拆分这部分改动。");
-  } else if (result.risks.length > 0) {
-    lines.push("先确认风险项，再按正常流程编译和验证。");
-  } else {
-    lines.push("可以继续按正常流程编译、真机验证和提交前 review。");
+  field(say("Check", "检查"), r.check_id);
+  field(say("Checked", "检查时间"), r.checkedAt);
+  field(say("Outside this project at check time (Git paths)", "检查时项目外 Git 变化路径数"), r.outside_project_count);
+  if (handoff) field(say("Report", "检查报告"), r.report_path);
+  title("Changes", "变更");
+  field(say("Net line content", "行内容增减"), "+" + r.stats.added_lines + " / -" + r.stats.deleted_lines);
+  list(r.changed_files.map(f => r.stats.per_file[f].change + " · " + f));
+  if (r.possible_renames.length) {
+    title("Possible moves with identical content", "内容相同的疑似改名");
+    list(r.possible_renames.map(pair => pair.from + " → " + pair.to));
   }
-
-  lines.push("");
-  return `${lines.join("\n")}\n`;
-}
-
-function appendRiskDetails(lines, item) {
-  if (item.explanation) {
-    lines.push(`  - 为什么要看：${item.explanation}`);
+  if (r.pre_existing.length) {
+    title("Already changed at start", "开始时已有修改");
+    list(r.pre_existing);
+    title("Also changed since start · ownership unknown", "本轮继续改动，归属需确认");
+    list(r.overlap);
   }
-  if (item.acceptable_when) {
-    lines.push(`  - 什么情况下可以接受：${item.acceptable_when}`);
+  if (r.gaps.length) {
+    title("Incomplete evidence", "证据缺口");
+    list(r.gaps.map(g => g.file + " · " + g.reason));
   }
-  if (item.action_if_unexpected) {
-    lines.push(`  - 如果不是本轮目标：${item.action_if_unexpected}`);
+  title("Findings to review", "待核对风险");
+  if (!r.risks.length) lines.push("—");
+  for (const item of r.risks) {
+    lines.push("- **" + item.severity + "** · " + clean(item.file) + " " + clean(item.message));
+    lines.push("  - " + say("Why", "原因") + " · " + clean(item.explanation));
+    lines.push("  - " + say("Accept only if", "接受条件") + " · " + clean(item.acceptable_when));
+    lines.push("  - " + say("If unexpected", "意外改动处理") + " · " + clean(item.action_if_unexpected));
   }
-  if (item.verification) {
-    lines.push(`  - 建议验证：${item.verification}`);
-  }
+  title("Still to verify", "仍需验证");
+  list(r.manual_verification);
+  return lines.join("\n") + "\n";
 }
 
 export function showReport(root) {
   const latest = guardPath(root, LATEST_CHECK);
-  if (!exists(latest)) {
-    throw new Error("还没有检查报告，请先运行：zmg check");
-  }
-
-  const result = readJson(latest);
-  console.log(`最近一次报告：${result.report_path}`);
+  if (!exists(latest)) throw new Error("Run zmg check first.");
+  console.log(readJson(latest).report_path);
 }

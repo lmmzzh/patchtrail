@@ -1,9 +1,10 @@
 {
   "name": "patchtrail",
-  "version": "0.4.2",
-  "description": "PatchTrail leaves a readable trail for AI coding sessions in iOS and Flutter projects.",
+  "version": "0.6.0",
+  "description": "Review task, worktree and staged changes for iOS and Flutter projects and keep a handoff tied to the reviewed files.",
   "type": "module",
   "bin": {
+    "patchtrail": "bin/zmg.js",
     "zmg": "bin/zmg.js"
   },
   "files": [
@@ -13,11 +14,14 @@
     "README.zh-CN.md",
     "docs",
     "examples",
-    "LICENSE"
+    "LICENSE",
+    "CHANGELOG.md"
   ],
   "scripts": {
     "smoke": "node ./bin/zmg.js --help",
-    "check": "node --check ./bin/zmg.js && node --check ./src/cli/index.js && node --check ./src/core/baseline.js && node --check ./src/core/check.js && node --check ./src/core/config.js && node --check ./src/core/files.js && node --check ./src/core/git.js && node --check ./src/core/glob.js && node --check ./src/core/handoff.js && node --check ./src/core/mobile-rules.js && node --check ./src/core/project.js && node --check ./src/core/report.js && node --check ./src/core/risk-explanations.js && node --check ./src/core/status.js && node --check ./src/core/task.js && node --check ./src/core/version.js"
+    "test": "node --test test/*.test.js",
+    "check": "node scripts/check.mjs",
+    "test:pack": "node scripts/pack-test.mjs"
   },
   "keywords": [
     "ai",
@@ -34,5 +38,13 @@
   "license": "MIT",
   "engines": {
     "node": ">=18"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/lmmzzh/patchtrail.git"
+  },
+  "homepage": "https://github.com/lmmzzh/patchtrail#readme",
+  "bugs": {
+    "url": "https://github.com/lmmzzh/patchtrail/issues"
   }
 }

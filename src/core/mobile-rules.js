@@ -45,7 +45,8 @@ export function defaultMobileRules(project) {
 
 function iosProtectedPaths() {
   return [
-    "**/FaceScan/**",
+    "**/*Scan/**",
+    "**/Biometrics/**",
     "**/Payment/**",
     "**/Subscription/**",
     "**/Login/**",
@@ -66,8 +67,8 @@ function flutterProtectedPaths() {
 
 function iosRiskFiles() {
   return [
-    "Podfile",
-    "Podfile.lock",
+    "**/Podfile",
+    "**/Podfile.lock",
     "**/*.entitlements",
     "**/Info.plist",
     "**/GoogleService-Info.plist",
@@ -80,8 +81,8 @@ function iosRiskFiles() {
 
 function flutterRiskFiles() {
   return [
-    "pubspec.yaml",
-    "pubspec.lock",
+    "**/pubspec.yaml",
+    "**/pubspec.lock",
     "ios/Runner/Info.plist",
     "ios/Runner/*.entitlements",
     "android/app/build.gradle",

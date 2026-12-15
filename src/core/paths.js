@@ -1,3 +1,4 @@
+import fs from "node:fs";
 import path from "node:path";
 
 export const GUARD_DIR = ".patchtrail";
@@ -12,13 +13,19 @@ export const LATEST_HANDOFF = "latest-handoff.md";
 export const CURRENT_TASK = "current.json";
 
 export function guardPath(root, ...parts) {
-  return path.join(root, GUARD_DIR, ...parts);
-}
-
-export function toPosixPath(filePath) {
-  return filePath.split(path.sep).join("/");
+  let dir = path.resolve(root);
+  for (const part of [GUARD_DIR, ...parts]) {
+    if (!part || part === "." || part === ".." || /[\\/\0]/.test(part)) {
+      throw new Error("Invalid PatchTrail path segment.");
+    }
+    dir = path.join(dir, part);
+    if (fs.lstatSync(dir, { throwIfNoEntry: false })?.isSymbolicLink()) {
+      throw new Error("PatchTrail state cannot be a symlink: " + part);
+    }
+  }
+  return dir;
 }
 
 export function relativePosix(root, filePath) {
-  return toPosixPath(path.relative(root, filePath));
+  return path.relative(root, filePath).split(path.sep).join("/");
 }

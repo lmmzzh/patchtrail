@@ -1,255 +1,162 @@
 import fs from "node:fs";
-import path from "node:path";
-import { timestampForFile } from "./baseline.js";
+import { randomUUID } from "node:crypto";
+import { currentTask, getBaseline, projectKey } from "./baseline.js";
 import { loadRules } from "./config.js";
-import { readJson, writeJson, exists, ensureDir } from "./fs-utils.js";
-import { guardPath, BASELINES_DIR, LATEST_BASELINE, LATEST_CHECK, REPORTS_DIR } from "./paths.js";
-import { changedFilesFromGit, diffNumstat, gitInfo } from "./git.js";
-import { scanFiles, readTextIfAvailable } from "./files.js";
+import { scan, lineDelta, possibleRenames } from "./files.js";
 import { matchesAny } from "./glob.js";
-import { renderMarkdownReport } from "./report.js";
+import { digest, readJson, writeJson, writeText, exists } from "./fs-utils.js";
+import { guardPath, LATEST_CHECK, REPORTS_DIR } from "./paths.js";
 import { enrichRisk } from "./risk-explanations.js";
-import { currentTask } from "./task.js";
+import { renderMarkdownReport } from "./report.js";
 import { VERSION } from "./version.js";
 
-export function runCheck(root, options = {}) {
-  const baselinePath = guardPath(root, BASELINES_DIR, LATEST_BASELINE);
-  if (!exists(baselinePath)) {
-    throw new Error("还没有记录改代码前状态，请先运行：zmg start");
-  }
-
-  const rules = loadRules(root);
-  const baseline = readJson(baselinePath);
-  const currentFiles = scanFiles(root);
-  const gitChanged = changedFilesFromGit(root);
-  const changedFiles = gitChanged && gitChanged.length > 0
-    ? gitChanged
-    : changedFilesFromBaseline(baseline.files, currentFiles);
-  const numstat = diffNumstat(root);
-  const stats = summarizeStats(changedFiles, baseline.files, currentFiles, numstat);
-  const risks = collectRisks(root, changedFiles, stats, rules, currentFiles);
-  const severity = highestSeverity(risks);
-  const pass = severity !== "high" && severity !== "medium";
-  const manualVerification = verificationSuggestions(changedFiles, rules);
-  const task = currentTask(root);
-  const timestamp = timestampForFile();
-  const reportPath = guardPath(root, REPORTS_DIR, `${timestamp}-check.md`);
-  const result = {
-    tool: "patchtrail",
-    version: VERSION,
-    checkedAt: new Date().toISOString(),
-    pass,
-    severity,
-    summary: summaryText(pass, risks),
-    project: rules.project,
-    git: gitInfo(root),
-    changed_files: changedFiles,
-    stats,
-    risks,
-    manual_verification: manualVerification,
-    ...(task ? {
-      task: {
-        id: task.id,
-        goal: task.goal,
-        task_dir: task.taskDir
-      }
-    } : {}),
-    report_path: path.relative(root, reportPath).split(path.sep).join("/")
+function inspect(root, mode) {
+  const task = mode === "task" ? currentTask(root) : null;
+  const baseline = mode === "task" ? getBaseline(root, task) : null;
+  const rules = loadRules(root, mode);
+  const rulesKey = rules.hash;
+  const snapshot = scan(root, rules, mode, baseline);
+  const changes = snapshot.files.map(name => [name,
+    snapshot.before[name]?.hash, snapshot.before[name]?.mode,
+    snapshot.after[name]?.hash, snapshot.after[name]?.mode]);
+  const evidence = {
+    mode, project_key: projectKey(root), task_id: task?.id ?? null,
+    baseline_id: baseline?.baseline_id ?? null, rules_hash: rulesKey,
+    rules_source: rules.source,
+    change_fingerprint: digest(JSON.stringify({ changes, task, mode, rulesKey,
+      prefix: snapshot.git.prefix, staged: snapshot.stagedEntries,
+      baseline: baseline && digest(JSON.stringify(baseline)) }))
   };
-
-  writeJson(guardPath(root, LATEST_CHECK), result);
-  writeJson(guardPath(root, REPORTS_DIR, `${timestamp}-check.json`), result);
-  writeMarkdown(reportPath, renderMarkdownReport(result));
-  printConsoleSummary(result);
-
-  if (options.strict && !result.pass) {
-    process.exitCode = 1;
-  }
+  return { task, baseline, rules, snapshot, evidence };
 }
 
-function changedFilesFromBaseline(before, after) {
-  const names = new Set([...Object.keys(before ?? {}), ...Object.keys(after ?? {})]);
-  return [...names].filter((name) => before?.[name]?.hash !== after?.[name]?.hash).sort();
-}
-
-function summarizeStats(changedFiles, before, after, numstat) {
-  let addedLines = 0;
-  let deletedLines = 0;
-  const perFile = {};
-
-  for (const file of changedFiles) {
-    const gitStat = numstat.get(file);
-    const beforeLines = before?.[file]?.lines ?? 0;
-    const afterLines = after?.[file]?.lines ?? 0;
-    const fallbackAdded = Math.max(afterLines - beforeLines, beforeLines === 0 ? afterLines : 0);
-    const fallbackDeleted = Math.max(beforeLines - afterLines, afterLines === 0 ? beforeLines : 0);
-    const added = gitStat?.added ?? fallbackAdded;
-    const deleted = gitStat?.deleted ?? fallbackDeleted;
-
-    addedLines += added;
-    deletedLines += deleted;
-    perFile[file] = {
-      before_lines: beforeLines,
-      after_lines: afterLines,
-      added,
-      deleted
-    };
-  }
-
-  return {
-    changed_files: changedFiles.length,
-    added_lines: addedLines,
-    deleted_lines: deletedLines,
-    per_file: perFile
-  };
-}
-
-function collectRisks(root, changedFiles, stats, rules, currentFiles) {
+const within = (name, scope) => scope.some(p => name === p || name.startsWith(p + "/"));
+const ordinary = new Set(["return true", "fatalError", "try!", "as!"]);
+function review({ snapshot, rules, task }, lang) {
+  const en = lang === "en";
   const risks = [];
+  const possible_renames = possibleRenames(snapshot);
+  const moved = new Set(possible_renames.flatMap(pair => [pair.from, pair.to]));
+  const stats = { changed_files: snapshot.files.length, added_lines: 0, deleted_lines: 0,
+    per_file: Object.create(null) };
+  function add(type, severity, file, message) {
+    risks.push(enrichRisk({ type, severity, file, message }, lang));
+  }
   const limits = rules.change_limits;
-
-  if (stats.changed_files > limits.max_changed_files) {
-    risks.push(risk("change_size", "medium", "", `本轮改动 ${stats.changed_files} 个文件，超过上限 ${limits.max_changed_files}。`));
-  }
-
-  if (stats.added_lines > limits.max_added_lines) {
-    risks.push(risk("change_size", "medium", "", `本轮新增 ${stats.added_lines} 行，超过上限 ${limits.max_added_lines}。`));
-  }
-
-  if (stats.deleted_lines > limits.max_deleted_lines) {
-    risks.push(risk("change_size", "medium", "", `本轮删除 ${stats.deleted_lines} 行，超过上限 ${limits.max_deleted_lines}。`));
-  }
-
-  for (const file of changedFiles) {
-    if (matchesAny(file, rules.protected_paths)) {
-      risks.push(risk("protected_path", "high", file, "本轮改动触碰了受保护路径，需要确认是否属于当前目标。"));
+  for (const name of snapshot.files) {
+    const old = Object.hasOwn(snapshot.before, name) ? snapshot.before[name] : undefined;
+    const now = snapshot.after[name];
+    const delta = moved.has(name) ? { added: [], deleted: 0 } : lineDelta(old, now);
+    const added = delta.added.length;
+    stats.per_file[name] = { before_lines: old?.lines ?? 0, after_lines: now?.lines ?? 0,
+      added, deleted: delta.deleted, change: !now ? "deleted" : old ? "modified" : "added" };
+    stats.added_lines += added;
+    stats.deleted_lines += delta.deleted;
+    if (task && (within(name, task.deny) || (task.allow.length && !within(name, task.allow)))) {
+      add("out_of_scope", "high", name, en ? "Outside the declared scope" : "超出声明范围");
     }
-
-    if (matchesAny(file, rules.risk_files)) {
-      risks.push(risk("risk_file", "high", file, "本轮改动触碰了高风险配置文件，需要重点验证。"));
+    if (matchesAny(name, rules.protected_paths)) {
+      add("protected_path", "high", name, en ? "Protected path" : "触及受保护路径");
     }
-
-    const fileStats = stats.per_file[file];
-    if (fileStats?.added > limits.max_single_file_added_lines) {
-      risks.push(risk("file_growth", "medium", file, `单文件新增 ${fileStats.added} 行，超过上限 ${limits.max_single_file_added_lines}。`));
+    if (matchesAny(name, rules.risk_files)) {
+      add("risk_file", "high", name, en ? "Sensitive file" : "高风险文件");
     }
-
-    const current = currentFiles[file];
-    if (current?.lines > rules.function_limits.max_file_lines) {
-      risks.push(risk("file_growth", "medium", file, `文件当前 ${current.lines} 行，超过上限 ${rules.function_limits.max_file_lines}。`));
+    if (added > limits.max_single_file_added_lines || now?.lines > rules.function_limits.max_file_lines) {
+      add("file_growth", "medium", name, en ? "File exceeds configured limits" : "文件规模超过设定上限");
     }
-
-    for (const match of findTemporaryCode(root, file, rules.temporary_code_patterns)) {
-      risks.push(risk("temporary_code", "medium", file, `发现疑似临时代码：${match}`));
+    if (!/\.(md|markdown|txt|json|ya?ml)$/i.test(name)) {
+      for (const pattern of rules.temporary_code_patterns) {
+        if (!pattern || !delta.added.some(line => line.includes(pattern) &&
+          ![JSON.stringify(pattern), JSON.stringify(pattern) + ","].includes(line.trim()))) continue;
+        add("temporary_code", ordinary.has(pattern) ? "low" : "medium", name,
+          (en ? "Review new occurrence: " : "检查新增匹配项：") + pattern);
+      }
     }
   }
-
-  return risks;
-}
-
-function findTemporaryCode(root, file, patterns) {
-  if (!shouldScanTemporaryCode(file)) return [];
-  const content = readTextIfAvailable(root, file);
-  if (!content) return [];
-  return patterns.filter((pattern) => hasTemporaryPattern(content, pattern));
-}
-
-function shouldScanTemporaryCode(file) {
-  const ext = path.extname(file).toLowerCase();
-  const skipped = new Set([
-    ".md",
-    ".markdown",
-    ".txt",
-    ".json",
-    ".yml",
-    ".yaml"
-  ]);
-
-  return !skipped.has(ext);
-}
-
-function hasTemporaryPattern(content, pattern) {
-  if (!pattern) return false;
-
-  return content
-    .split(/\r?\n/)
-    .some((line) => line.includes(pattern) && !isPatternDefinitionLine(line, pattern));
-}
-
-function isPatternDefinitionLine(line, pattern) {
-  const trimmed = line.trim();
-  return trimmed === JSON.stringify(pattern) || trimmed === `${JSON.stringify(pattern)},`;
-}
-
-function verificationSuggestions(changedFiles, rules) {
-  const suggestions = new Set(rules.verification.required_manual_checks);
-
-  for (const file of changedFiles) {
-    if (file === "Podfile" || file === "Podfile.lock") {
-      suggestions.add("如果依赖有变化，需要重新 pod install 并编译 iOS 项目");
-    }
-    if (file === "pubspec.yaml" || file === "pubspec.lock") {
-      suggestions.add("如果 Flutter 依赖有变化，需要运行 flutter pub get");
-    }
-    if (file.includes("Info.plist") || file.endsWith(".entitlements")) {
-      suggestions.add("如果权限或签名配置有变化，需要真机验证相关入口");
-    }
-    if (file.includes("FaceScan")) {
-      suggestions.add("如果扫脸相关代码有变化，需要验证扫脸核心功能和结果页");
-    }
-    if (file.includes("Payment") || file.includes("Subscription") || file.includes("payment") || file.includes("subscription")) {
-      suggestions.add("如果支付或订阅相关代码有变化，需要验证订阅/支付流程");
+  for (const key of ["changed_files", "added_lines", "deleted_lines"]) {
+    if (stats[key] > limits["max_" + key]) {
+      add("change_size", "medium", "", (en ? "Limit exceeded: " : "已超过限制：") + key);
     }
   }
-
-  return [...suggestions];
+  return { stats, risks, possible_renames };
 }
 
-function risk(type, severity, file, message) {
-  return enrichRisk({ type, severity, file, message });
+function checks(rules, risks, en) {
+  const defaults = ["项目能否编译通过", "本轮涉及页面是否能正常打开", "已验证核心功能流程是否仍然正常"];
+  const translations = ["Build the affected target.", "Open the changed screens.", "Exercise the affected flow."];
+  const manual = rules.verification.required_manual_checks.map(line => {
+    const i = defaults.indexOf(line);
+    return en && i >= 0 ? translations[i] : line;
+  });
+  return [...new Set([...manual, ...risks.map(r => r.verification)])];
 }
 
-function highestSeverity(risks) {
-  if (risks.some((item) => item.severity === "high")) return "high";
-  if (risks.some((item) => item.severity === "medium")) return "medium";
-  if (risks.length > 0) return "low";
-  return "none";
+function receipt(root, id) {
+  return guardPath(root, REPORTS_DIR, id + "-check.json");
 }
 
-function summaryText(pass, risks) {
-  if (pass && risks.length === 0) return "未发现明显风险，可以继续按正常流程验证。";
-  if (pass) return `发现 ${risks.length} 个低风险提醒。`;
-  return `需要确认 ${risks.length} 个风险。`;
+function pointer(root, baselineId) {
+  return guardPath(root, REPORTS_DIR, baselineId + "-latest.json");
 }
 
-function printConsoleSummary(result) {
-  console.log(`检查完成：${result.summary}`);
-  console.log("");
-  console.log(`改动文件：${result.stats.changed_files} 个`);
-  console.log(`新增/删除：+${result.stats.added_lines} / -${result.stats.deleted_lines}`);
-  console.log("");
-
-  if (result.risks.length > 0) {
-    console.log("风险项：");
-    for (const item of result.risks.slice(0, 8)) {
-      const file = item.file ? ` ${item.file}` : "";
-      console.log(`- [${item.severity}]${file} ${item.message}`);
-    }
-    if (result.risks.length > 8) {
-      console.log(`- 还有 ${result.risks.length - 8} 个风险项，请看完整报告。`);
-    }
-    console.log("");
-    console.log("建议：先确认这些风险，再提交代码。");
-  } else {
-    console.log("未发现明显结构风险。");
-    console.log("注意：这不代表业务功能已经验证通过。");
+export function runCheck(root, { mode = "task", lang = "zh", strict, json } = {}) {
+  const state = inspect(root, mode);
+  const { baseline, task, rules, snapshot, evidence } = state;
+  const { risks, stats, possible_renames } = review(state, lang);
+  const complete = !snapshot.gaps.length;
+  const severity = ["high", "medium", "low"].find(s => risks.some(r => r.severity === s)) ?? "none";
+  const pass = complete && !["high", "medium"].includes(severity);
+  const pre = [...new Set(Object.values(baseline?.dirty ?? {}).flat())].sort();
+  const prior = new Set(pre);
+  const id = randomUUID();
+  const summary = lang === "en"
+    ? (complete ? "Structural review: " + severity + " · findings: " + risks.length : "Incomplete evidence")
+    : (complete ? "结构检查风险等级 " + severity + "，提示 " + risks.length + " 项" : "检查不完整");
+  const result = {
+    tool: "patchtrail", version: VERSION, schema: 1, check_id: id,
+    checkedAt: new Date().toISOString(), ...evidence, lang, complete, gaps: snapshot.gaps,
+    pass, severity, summary, project: rules.project, git: snapshot.git,
+    changed_files: snapshot.files, possible_renames, pre_existing: pre,
+    overlap: snapshot.files.filter(n => prior.has(n)), outside_project_count: snapshot.outsideCount,
+    stats, risks, manual_verification: checks(rules, risks, lang === "en"),
+    ...(task && { task: { id: task.id, goal: task.goal, task_dir: task.taskDir,
+      allow: task.allow, deny: task.deny } }),
+    report_path: ".patchtrail/reports/" + id + "-check.md"
+  };
+  writeText(guardPath(root, REPORTS_DIR, id + "-check.md"), renderMarkdownReport(result));
+  writeJson(receipt(root, id), result);
+  if (mode === "task") {
+    writeJson(pointer(root, baseline.baseline_id), { id, digest: digest(JSON.stringify(result)) });
   }
-
-  console.log("");
-  console.log(`完整报告：${result.report_path}`);
+  writeJson(guardPath(root, LATEST_CHECK), result);
+  if (json) console.log(JSON.stringify(result));
+  else {
+    console.log(summary + " · " + mode + " · +" + stats.added_lines + " / -" + stats.deleted_lines);
+    for (const item of [...risks, ...snapshot.gaps].slice(0, 10)) {
+      console.log("[" + (item.severity ?? "gap") + "] " + JSON.stringify(item.file) + " " + (item.message ?? item.reason));
+    }
+    if (snapshot.git.isGit && !snapshot.git.commit) {
+      console.log(lang === "en" ? "No initial commit. Git views use an empty tree." : "尚无首次提交，Git 视图使用空树对照。");
+    }
+    console.log(result.report_path);
+    console.log(lang === "en" ? "Build and runtime verification still required." : "尚需编译和运行验证。");
+  }
+  if (strict && !pass) process.exitCode = 1;
+  return result;
 }
 
-function writeMarkdown(filePath, content) {
-  ensureDir(path.dirname(filePath));
-  fs.writeFileSync(filePath, content, "utf8");
+export function checkedEvidence(root) {
+  const { evidence, snapshot } = inspect(root, "task");
+  const latest = pointer(root, evidence.baseline_id);
+  const invalid = () => { throw new Error("Missing, incomplete or stale task evidence. Run zmg check."); };
+  if (!exists(latest) || snapshot.gaps.length) invalid();
+  const ref = readJson(latest);
+  if (typeof ref?.id !== "string" || !exists(receipt(root, ref.id))) invalid();
+  const report = readJson(receipt(root, ref.id));
+  if (!report.complete || report.check_id !== ref.id || report.version !== VERSION ||
+    digest(JSON.stringify(report)) !== ref.digest ||
+    Object.entries(evidence).some(([key, value]) => report[key] !== value)) invalid();
+  const markdown = guardPath(root, REPORTS_DIR, ref.id + "-check.md");
+  if (!exists(markdown) || fs.readFileSync(markdown, "utf8") !== renderMarkdownReport(report)) invalid();
+  return report;
 }

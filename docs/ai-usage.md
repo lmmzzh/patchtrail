@@ -1,53 +1,28 @@
-# AI usage prompts
+# With a coding agent
 
-Use this page when you want Codex, Claude Code, Cursor, or another AI coding tool to run `zmg` as part of its normal code-change workflow.
+[简体中文](ai-usage.zh-CN.md) · [Installation](../README.md) · [Example](../examples/sub-01/README.md)
 
-## Copy this prompt
+A user who asks for analysis only expects the project to stay untouched. Do not run `init`, `start`, `check` or `handoff` during that phase. Each writes local state. Inspect existing instructions, evidence and uncertainties.
 
-```text
-Before changing code, run zmg task start --goal "<short task goal>" in the project root.
+## After the user approves the edit
 
-After changing code, run zmg check.
-
-After zmg check, run zmg handoff.
-
-After zmg handoff, run zmg task close.
-
-If zmg check reports risks, explain:
-1. Which risks belong to the current task.
-2. Which risks may be accidental changes.
-3. Which files need manual verification.
-4. Where the full report is located.
-5. Where the handoff is located.
-6. What should be compiled, tested, or manually verified.
-
-Do not treat a passing zmg check as proof that the project builds or the business behavior is correct.
-After zmg check and zmg handoff, still explain what should be compiled, tested, or manually verified.
-```
-
-## Recommended local flow
+> Confirm the intended project root and existing edits. Initialize PatchTrail if needed. Start a named task before editing. Allow only the paywall view and exclude the billing directory. Keep unrelated work intact. After the edit, check the task and review its report. Explain each unresolved risk and any missing evidence before archiving.
 
 ```bash
-zmg start
-# let the AI change code
-zmg check
-zmg handoff
-```
-
-Task flow:
-
-```bash
-zmg task start --goal "Describe the change"
-# let the AI change code
-zmg check
+zmg init --lang en
+zmg task start --goal "Update the paywall label" --allow Demo/Paywall/View.swift --deny Demo/Billing
+# Make the approved edit, then inspect the report.
+zmg check --mode task --strict --lang en
 zmg handoff
 zmg task close
 ```
 
-Use strict mode only when you want the command to fail on medium or high risk:
+Use a new line per command and inspect each result before proceeding. `zmg check --strict` may flag a legitimate but sensitive change. Acknowledge it in the review, decide whether it belongs and record any remaining work. No command automatically stages or restores project files.
 
-```bash
-zmg check --strict
-```
+## Example handoff
 
-`zmg check` checks change risk. `zmg handoff` turns the latest check result into a short Markdown handoff for the next agent or future you. `zmg task start` adds the task goal to the check report and handoff. These commands do not replace builds, tests, or real-device verification.
+- Observed in the fixture — one view edit. Earlier notes and one sibling edit stay separate.
+- Open — confirm keyboard reachability, the old route, purchase, restore and external entitlement state.
+- Next — test both remote selection paths with a synthetic account.
+
+If there is no permission to run a build, record that gap. If the report goes stale, review the new diff, run `zmg check` again and cite its new check ID. A second agent should read the report from the same checkout. Keep private filenames and identifiers local.

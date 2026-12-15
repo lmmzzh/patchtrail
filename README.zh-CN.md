@@ -1,131 +1,72 @@
 # PatchTrail
 
-PatchTrail 的意思是“代码变更轨迹”。它是一个面向 iOS / Flutter 项目的 AI 编程辅助工具，帮助每一轮 AI 改代码留下可读的工作痕迹。
+[English](README.md) · [v0.6.0](https://github.com/lmmzzh/patchtrail/releases/tag/v0.6.0) · [运行 SUB-01](examples/sub-01/README.zh-CN.md) · [配合代理使用](docs/ai-usage.zh-CN.md) · [Git 钩子与 JSON](docs/integrations.zh-CN.md)
 
-当前 npm 包名是 `patchtrail`，CLI 命令仍然是 `zmg`。
+用本地命令行检查 iOS 或 Flutter 项目变更。区分已有修改与本轮增量，核对实际暂存的内容，把交接绑定到已检查的文件。
 
-先安装一次，再用短命令接入。AI 改代码前先开始一个任务，改完后运行 `check` 和 `handoff`。PatchTrail 会告诉你这轮改动能不能继续、哪里有风险、需要人工验证什么，也让下一轮 agent 或未来的自己更容易接手。
+## 看一次范围内修改和一次越界修改
+
+在本仓库根目录运行，需 Git 和 Node.js 18 以上版本。示例新建独立的临时仓库，退出时自动清理。
 
 ```bash
-npm install -g patchtrail
-zmg init
-zmg task start --goal "描述这次改动"
-zmg check
+node examples/sub-01/demo.mjs
+```
+
+```text
+01 read-only | no project writes during review
+02 allowed   | Demo/Paywall/View.swift | prior 1 | outside 1 | strict 0
+03 violation | Demo/Billing/Eligibility.swift | strict 1 | review required
+04 stale     | Podfile changed | handoff and close blocked | task active
+Unverified   | device, purchase, restore, fallback, entitlement service
+```
+
+[对比实际报告](examples/sub-01/README.zh-CN.md) · [过期交接如何被发现](docs/task-evidence.zh-CN.md)
+
+## 使用这一版
+
+GitHub **0.6.0** 同时提供 `zmg` 和 `patchtrail`。[npm 0.4.2](https://www.npmjs.com/package/patchtrail/v/0.4.2) 仍为旧行为的 `zmg` 入口。这次 GitHub 发布不包含 npm 更新。
+
+在 macOS 或 Linux 的可信源码目录里安装到临时前缀，也能直接运行 `node bin/zmg.js --help`。无需运行时依赖。
+
+```bash
+prefix="$(mktemp -d)"
+npm install --offline --ignore-scripts --no-audit --no-fund --prefix "$prefix" .
+export PATH="$prefix/node_modules/.bin:$PATH"
+zmg --version
+patchtrail --version
+```
+
+使用 GitHub Release 附件时，先把 `patchtrail-0.6.0.tgz` 和 `SHA256SUMS` 下载到同一空目录。在该目录运行 `shasum -a 256 -c SHA256SUMS`，校验后把上面安装命令最后的 `.` 换成 `./patchtrail-0.6.0.tgz`。
+
+从源码安装时保留检出目录，两个入口均应输出 `0.6.0`。**修改前先切换到目标项目根目录**。
+
+```bash
+zmg init --lang zh
+zmg task start --goal "更新订阅页按钮文案" --allow Demo/Paywall/View.swift --deny Demo/Billing
+# 执行已获准的修改，然后审阅报告。
+zmg check --mode task --strict --lang zh
 zmg handoff
 zmg task close
 ```
 
-## 它解决什么问题
+`--allow` 与 `--deny` 可多次传入文件或目录前缀，禁止项优先。路径无法证明行为保持不变，仍须审阅差异。无需任务名时可依次运行 `zmg start`、修改文件、`zmg check`、`zmg handoff`。
 
-AI 改移动端项目时，最容易出问题的通常不是“代码写不出来”，而是：
+## 选择检查方式
 
-- 改动范围超过本轮目标
-- 顺手动了支付、订阅、登录、扫脸等核心功能流程
-- 修改了 `Podfile`、`Info.plist`、`pubspec.yaml` 等高风险文件
-- 留下测试数据、跳过校验、调试开关、强制解锁这类临时代码
-- 改完以后没有清楚的人工验证建议
+| 命令 | 核对内容 |
+| --- | --- |
+| `zmg check` 或 `--mode task` | 任务或独立会话开始时到当前的净变化，保留期间已提交的增量。 |
+| `zmg check --mode worktree` | 项目当前内容相对 HEAD 的变化，含符合条件的未跟踪文件。需要 Git。 |
+| `zmg check --mode staged --strict` | Git 索引相对 HEAD 的变化。部分暂存直接读取索引内容，适用于项目根目录提交钩子。 |
 
-PatchTrail 不替代编译、测试和真机验证。它只帮你检查 AI 这轮实际改动有没有明显风险，并把任务目标、改动范围、风险项和交接信息整理成可读的变更轨迹。
+只有当前完整有效的任务检查才能用于交接。后续修改、规则变化、检查编号不符或证据缺失会阻止关闭。暂存区和工作区检查不能代替任务证据。`zmg status`、`zmg report` 仅展示历史。允许交接未决风险，编译、设备、权限和购买恢复需另行核实。
 
-## 常用命令
+使用 `--json` 输出机器可读结果，`--lang en` 或 `--lang zh` 指定报告语言，默认中文。设置 `PATCHTRAIL_LANG=en` 可切换英文会话。严格模式遇到中高风险或不完整证据返回 1。用法、状态和命令错误返回 2。普通模式返回 0 时也要读取 `complete` 与 `pass`。
 
-```bash
-zmg init
-zmg start
-zmg check
-zmg handoff
-```
+## 配置与升级
 
-任务流程：
+检查 `init` 生成的 `.patchtrail/rules.yml`。`**/` 匹配零层或多层目录。每个工作目录对应一个项目。基线、任务状态、报告和交接留在本地。分享前复核文件名、任务目标和风险描述。
 
-```bash
-zmg task start --goal "描述这次改动"
-# 让 AI 开始改代码
-zmg check
-zmg handoff
-zmg task close
-```
+升级前备份 `.patchtrail/`。[迁移与恢复指南](docs/integrations.zh-CN.md)说明旧任务、缺失基线、钩子与回退。[变更记录](CHANGELOG.md) · [MIT 许可](LICENSE)
 
-高级命令：
-
-```bash
-zmg status
-zmg report
-zmg check --strict
-```
-
-如果你想在本地 Git Hook 里拦住中高风险改动，可以使用 `zmg check --strict`。
-
-## 在 Codex CLI 里怎么用
-
-你有两种简单用法。
-
-方式一：让 Codex 帮你运行终端命令：
-
-```text
-改代码前，先在当前项目根目录运行 zmg start。
-改完后，运行 zmg check，再运行 zmg handoff，并把风险项、验证项和交接文档路径告诉我。
-```
-
-方式二：另开一个终端自己运行：
-
-```bash
-cd /path/to/your/project
-zmg start
-# 让 AI 开始改代码
-zmg check
-zmg handoff
-```
-
-如果你希望下一轮 agent 能看到本轮任务目标，可以从 task 开始：
-
-```bash
-zmg task start --goal "描述这次改动"
-# 让 AI 开始改代码
-zmg check
-zmg handoff
-zmg task close
-```
-
-`zmg start`、`zmg check` 和 `zmg handoff` 是终端命令，不是 Codex / Claude Code / Cursor 里的 `/start` 或 `/check`。
-
-如果你想让 Codex / Claude Code / Cursor 自动配合使用，可以复制 [docs/ai-usage.zh-CN.md](docs/ai-usage.zh-CN.md) 里的提示词。
-
-如果你想接入本地 Git Hook，可以看 [docs/integrations.zh-CN.md](docs/integrations.zh-CN.md)。
-
-## 接入后会生成什么
-
-```text
-.patchtrail/
-  rules.yml
-  baselines/
-  reports/
-  handoffs/
-  tasks/
-```
-
-第一次使用不需要先改 `rules.yml`。
-
-## 示例输出
-
-```text
-检查完成：未发现明显风险，可以继续按正常流程验证。
-
-改动文件：0 个
-新增/删除：+0 / -0
-
-未发现明显结构风险。
-注意：这不代表业务功能已经验证通过。
-
-完整报告：.patchtrail/reports/2026-04-29T04-51-09-253Z-check.md
-```
-
-报告会先给结论，再列出改动范围、风险项、建议人工验证项和下一步建议。
-
-如果你希望下一轮 agent 或未来的自己更容易接手，可以在 `zmg check` 后运行 `zmg handoff`。它会基于最近一次检查结果生成一份 Markdown 交接文档，列出改动范围、风险项、人工验证项、下一轮应该先读哪里，以及仍需确认的问题。它同样不代表项目已经编译通过，也不代表业务功能正确。
-
-如果你希望检查报告和交接文档里带上本轮任务目标，可以使用 `zmg task start --goal "..."`。`zmg task close` 会把任务交接文档保存到 `.patchtrail/tasks/`，并清理当前 active task。
-
-## License
-
-MIT
+如需工作流参考，可以选用 [ShipGuard](https://github.com/lmmzzh/shipguard)、[Workflow Kit](https://github.com/lmmzzh/codex-workflow-kit) 或 [iOS Skills](https://github.com/lmmzzh/ios-ai-collaboration-skills)。PatchTrail 可单独使用。
