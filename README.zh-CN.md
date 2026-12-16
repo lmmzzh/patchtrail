@@ -2,7 +2,9 @@
 
 [English](README.md) · [v0.6.0](https://github.com/lmmzzh/patchtrail/releases/tag/v0.6.0) · [运行 SUB-01](examples/sub-01/README.zh-CN.md) · [配合代理使用](docs/ai-usage.zh-CN.md) · [Git 钩子与 JSON](docs/integrations.zh-CN.md)
 
-用本地命令行检查 iOS 或 Flutter 项目变更。区分已有修改与本轮增量，核对实际暂存的内容，把交接绑定到已检查的文件。
+**多改了哪个文件？** 用本地命令行检查 iOS 或 Flutter 项目变更。区分已有修改与本轮增量，核对实际暂存的内容，把交接绑定到已检查的文件。
+
+[![只允许修改 View.swift，PatchTrail 标出需要复核的 Eligibility.swift。](assets/patchtrail-zh.gif)](examples/sub-01/README.zh-CN.md)
 
 ## 看一次范围内修改和一次越界修改
 

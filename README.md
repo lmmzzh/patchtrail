@@ -2,7 +2,9 @@
 
 [简体中文](README.zh-CN.md) · [v0.6.0](https://github.com/lmmzzh/patchtrail/releases/tag/v0.6.0) · [Try SUB-01](examples/sub-01/README.md) · [Use with an agent](docs/ai-usage.md) · [Git hooks and JSON](docs/integrations.md)
 
-Review changes to an iOS or Flutter project with a local CLI. Keep earlier edits separate, see what is staged and give the next developer a handoff tied to the reviewed files.
+**Spot the extra edit.** Review changes to an iOS or Flutter project with a local CLI. Keep earlier edits separate, see what is staged and give the next developer a handoff tied to the reviewed files.
+
+[![Only View.swift was in scope. PatchTrail flags Eligibility.swift for review.](assets/patchtrail.gif)](examples/sub-01/README.md)
 
 ## See a safe edit and a violation
 

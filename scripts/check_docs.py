@@ -26,6 +26,11 @@ for file in sorted(paths):
     if file.is_symlink() or file.suffix in {".log", ".key", ".pem", ".p12", ".mobileprovision"}:
         errors.append(f"{file}: unexpected local artifact or symlink")
         continue
+    if file in (Path("assets/patchtrail.gif"), Path("assets/patchtrail-zh.gif")):
+        data = file.read_bytes()
+        if not data.startswith(b"GIF89a") or not data.endswith(b";"):
+            errors.append(f"{file}: invalid README animation")
+        continue
     if file.suffix == ".png":
         continue
     try:
